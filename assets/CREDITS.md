@@ -162,3 +162,6 @@ ARTcade and The Crypt.
 - Pieces: GLITCHED SKULLZ #011, #036, #054, #058, #079 and Mr. Toasty Skullz
 - Packed as: `assets/town/skullz-1.jpg` … `skullz-6.jpg` (ARTcade cabinets and walls, The Crypt)
 - Only Coty's own-art pieces were used. No third-party GIF-pack art is in this build.
+
+## GLITCHED SKULLZ #014 (Toaster Town billboard)
+- `assets/town/skullz-014.jpg`: GLITCHED SKULLZ #014 by Coty Lake, from the GLITCHED SKULLZ collection. Coty's own NFT, used with his permission on the Toaster Town billboard. Poster thumbnail only (176 px) from the 2026-12-07 additions pack; no other pieces from that pack are used.

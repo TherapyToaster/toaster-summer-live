@@ -6744,7 +6744,25 @@ THREE.RGBELoader = RGBELoader;
     const wrap = (opts.wrap != null) ? opts.wrap : 0;
     const grade = opts.grade || null;
     mat.userData.cc0 = name;
+    /* summer33: ground sets get a second, rotated world-space sample of the same
+       map (breaks stretched strip UVs and visible tiling) and smooth world-space
+       macro variation instead of UV-space hash blocks. Lawn also gets dry and
+       lush patches. The world resample is skipped on the low tier. */
+    const ground = /^(lawn|sand|wet_sand|asphalt|concrete|gravel)$/.test(name);
+    const worldDetail = ground && G.quality !== "low";
+    const lawnVar = name === "lawn";
     mat.onBeforeCompile = function (shader) {
+      shader.vertexShader = "varying vec3 vP2W;\n" + shader.vertexShader.replace(
+        "#include <project_vertex>",
+        "#include <project_vertex>\n#ifdef USE_INSTANCING\n  vP2W = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n  vP2W = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif"
+      );
+      shader.fragmentShader = [
+        "varying vec3 vP2W;",
+        "float p2h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }",
+        "float p2n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);",
+        "  return mix(mix(p2h(i), p2h(i + vec2(1.0, 0.0)), f.x), mix(p2h(i + vec2(0.0, 1.0)), p2h(i + vec2(1.0, 1.0)), f.x), f.y); }",
+        ""
+      ].join("\n") + shader.fragmentShader;
       const gradeLine = grade
         ? ("  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(" +
            Number(grade.r).toFixed(3) + ", " + Number(grade.g).toFixed(3) + ", " + Number(grade.b).toFixed(3) +
@@ -6757,13 +6775,19 @@ THREE.RGBELoader = RGBELoader;
         .replace("#include <map_fragment>", [
           "#ifdef USE_MAP",
           "  vec4 sampledDiffuseColor = texture2D(map, vMapUv);",
+          worldDetail
+            ? "  vec2 wuv = mat2(0.866, -0.5, 0.5, 0.866) * vP2W.xz * 0.137;\n  sampledDiffuseColor = mix(sampledDiffuseColor, texture2D(map, wuv), 0.42);"
+            : "",
           paint
             ? "  float lum = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));\n  diffuseColor.rgb *= 0.90 + 0.20 * lum;"
             : "  diffuseColor *= sampledDiffuseColor;",
           "  vec2 mu = vMapUv;",
-          "  float mac = fract(sin(dot(floor(mu * 3.0), vec2(127.1, 311.7))) * 43758.5453);",
-          "  float mac2 = fract(sin(dot(mu * 7.13, vec2(269.5, 183.3))) * 15731.215);",
-          "  diffuseColor.rgb *= 0.90 + 0.14 * mac + 0.06 * mac2;",
+          "  float mac = p2n(vP2W.xz * 0.031) * 0.65 + p2n(vP2W.xz * 0.11 + 7.0) * 0.35;",
+          "  float mac2 = p2n(vP2W.xz * 0.45 + 3.0);",
+          "  diffuseColor.rgb *= 0.91 + 0.13 * mac + 0.05 * mac2;",
+          lawnVar
+            ? "  float dry = smoothstep(0.55, 0.85, p2n(vP2W.xz * 0.045 + 11.0));\n  float lush = smoothstep(0.6, 0.9, p2n(vP2W.xz * 0.07 + 23.0));\n  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.10, 1.02, 0.70), dry * 0.55);\n  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.82, 1.02, 0.86), lush * 0.5);"
+            : "",
           (gain !== 1) ? ("  diffuseColor.rgb *= " + gain.toFixed(3) + ";") : "",
           gradeLine,
           stripes ? "  float stripe = 0.5 + 0.5 * sin(mu.y * 28.0 + mac * 0.8);" : "",
@@ -6784,7 +6808,7 @@ THREE.RGBELoader = RGBELoader;
       }
     };
     mat.customProgramCacheKey = function () {
-      return "cc0-" + name + (stripes ? "-s" : "") + (wet ? "-w" : "") + (paint ? "-p" : "") +
+      return "cc0p2-" + (worldDetail ? "wd-" : "") + name + (stripes ? "-s" : "") + (wet ? "-w" : "") + (paint ? "-p" : "") +
         "-g" + gain + "-w" + wrap + (grade ? "-gr" + [grade.r, grade.g, grade.b, grade.mix, grade.sat].join("_") : "");
     };
     return mat;
@@ -7709,10 +7733,21 @@ THREE.RGBELoader = RGBELoader;
   const WATER_VERT = [
     "varying vec2 vUv; varying vec3 vWorld; varying vec3 vN;",
     "uniform float time; uniform float waveAmp;",
+    "uniform sampler2D shoreMap; uniform float hasShore; uniform vec2 shoreOrigin; uniform vec2 shoreSize;",
     "void main(){",
     "  vUv = uv;",
     "  vec3 p = position;",
     "  float amp = waveAmp > 0.0 ? waveAmp : 1.0;",
+    "  /* summer33: the swell flattens over the shallows so it no longer rolls up",
+    "     over the beach (umbrellas looked like they stood in the sea). */",
+    "  float sdV = 40.0;",
+    "  if (hasShore > 0.5 && shoreSize.x > 0.0) {",
+    "    vec2 suvV = ((modelMatrix * vec4(position, 1.0)).xz - shoreOrigin) / shoreSize;",
+    "    if (suvV.x >= 0.0 && suvV.x <= 1.0 && suvV.y >= 0.0 && suvV.y <= 1.0) sdV = texture2D(shoreMap, suvV).r * 64.0;",
+    "  }",
+    "  float calm = smoothstep(2.0, 34.0, sdV);",
+    "  amp *= mix(0.12, 1.0, calm);",
+    "  p.y -= (1.0 - calm) * 0.18;",
     "  /* Rolling swell (~18 m and ~32 m) plus smaller chop, in object space",
     "     (the follow-patch is 360 m, so this is also roughly world meters). */",
     "  float swell = sin(p.x * 0.35 + p.z * 0.22 - time * 1.25) * 0.62;",
@@ -7729,7 +7764,7 @@ THREE.RGBELoader = RGBELoader;
     "}"
   ].join("\n");
   const WATER_FRAG = [
-    "uniform float time; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyCol;",
+    "uniform float time; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyCol; uniform vec3 skyZen; uniform float skyNight;",
     "uniform vec3 sunDir; uniform vec3 soundDeep; uniform vec3 soundShallow;",
     "uniform float waveAmp; uniform vec3 waveCam; uniform float waveHole;",
     "uniform sampler2D shoreMap; uniform float hasShore; uniform vec2 shoreOrigin; uniform vec2 shoreSize;",
@@ -7739,11 +7774,10 @@ THREE.RGBELoader = RGBELoader;
     "vec3 skySample(vec3 d){",
     "  vec3 v = normalize(d);",
     "  float h = clamp(v.y * 0.5 + 0.5, 0.0, 1.0);",
-    "  vec3 zen = vec3(0.42, 0.66, 0.92);",
-    "  vec3 hor = skyCol;",
-    "  vec3 col = mix(hor, zen, pow(h, 0.62));",
+    "  /* summer33: reflect the live sky dome colours (haze at the horizon, blue above). */",
+    "  vec3 col = mix(skyCol, skyZen, smoothstep(0.5, 0.85, h));",
     "  float sun = pow(max(0.0, dot(v, normalize(sunDir))), 280.0);",
-    "  col += vec3(1.0, 0.94, 0.8) * sun * 1.8;",
+    "  col += vec3(1.0, 0.94, 0.8) * sun * 1.8 * (1.0 - skyNight);",
     "  return col;",
     "}",
     "float hash21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }",
@@ -7791,20 +7825,30 @@ THREE.RGBELoader = RGBELoader;
     "  col = mix(col, refl, (0.06 + fres * 0.42) * (1.0 - shallowF * 0.78));",
     "  float spec = pow(max(0.0, dot(N, normalize(sunDir + V))), 140.0);",
     "  col += vec3(1.0, 0.96, 0.84) * spec * mix(0.7, 0.16, snd);",
-    "  float crest = sin(vWorld.x * 0.35 + vWorld.z * 0.22 - time * 1.25);",
-    "  float nFoam = fbm(vWorld.xz * 0.09 + vec2(time * 0.12, -time * 0.08));",
+    "  /* summer33 foam: soft, lacy and continuous. Whitecaps ride the swell crests",
+    "     and are broken up by two noise scales; the surf zone is one smooth gradient",
+    "     (dense at the sand, thinning seaward) with slow-moving swash patches, not",
+    "     the old repeating hard stripes. */",
+    "  float crest = 0.5 + 0.5 * sin(vWorld.x * 0.35 + vWorld.z * 0.22 - time * 1.25);",
+    "  float nA = fbm(vWorld.xz * 0.07 + vec2(time * 0.05, -time * 0.035));",
+    "  float nB = vnoise(vWorld.xz * 0.55 + vec2(-time * 0.22, time * 0.17));",
     "  float distCam = length(vWorld.xz - waveCam.xz);",
-    "  float nearF = 1.0 - smoothstep(50.0, 200.0, distCam);",
-    "  float foam = smoothstep(0.72, 0.96, crest) * smoothstep(0.28, 0.75, nFoam);",
-    "  foam *= 0.45 * nearF * mix(1.0, 0.15, snd);",
-    "  /* Breaking wave lines in the shallows. */",
-    "  float brk = smoothstep(18.0, 2.0, shoreD) * smoothstep(0.2, 1.6, shoreD);",
-    "  float line = pow(0.5 + 0.5 * sin(shoreD * 1.15 - time * 2.15 + nFoam * 2.0), 6.0);",
-    "  foam += brk * line * 1.15;",
-    "  col = mix(col, vec3(0.93, 0.97, 0.99), clamp(foam, 0.0, 0.85));",
+    "  float nearF = 1.0 - smoothstep(60.0, 260.0, distCam);",
+    "  float caps = smoothstep(0.80, 1.0, crest) * smoothstep(0.42, 0.78, nA) * (0.55 + 0.45 * nB);",
+    "  float foam = caps * 0.38 * nearF * mix(1.0, 0.12, snd);",
+    "  /* Water over coarse 'land' texels (shoreD ~ 0) is not surf: the beach mesh",
+    "     hides it, and foaming it turned the whole shallows white. */",
+    "  float surf = smoothstep(0.15, 1.4, shoreD) * (1.0 - smoothstep(1.4, 7.0, shoreD));",
+    "  float swash = 0.5 + 0.5 * sin(shoreD * 0.32 - time * 0.9 + nA * 4.0);",
+    "  float lace = smoothstep(0.30, 0.85, nA * 0.65 + nB * 0.45 + swash * 0.25);",
+    "  foam += surf * mix(0.0, 0.55, lace) * (1.0 - snd * 0.85);",
+    "  col = mix(col, shalC * 1.2 + vec3(0.05), surf * 0.30);",
+    "  col = mix(col, vec3(0.92, 0.96, 0.98), clamp(foam, 0.0, 0.88));",
     "  /* Horizon haze so the water meets the sky softly. */",
     "  float horiz = pow(1.0 - clamp(V.y * 2.1, 0.0, 1.0), 2.8) * smoothstep(60.0, 360.0, distCam);",
-    "  col = mix(col, mix(skyCol, vec3(0.55, 0.72, 0.88), 0.25), horiz * 0.72);",
+    "  col = mix(col, skyCol, horiz * 0.72);",
+    "  /* Night: the water has no light of its own. */",
+    "  col *= mix(1.0, 0.10, skyNight);",
     "  gl_FragColor = vec4(col, mix(0.97, 0.93, snd));",
     "}"
   ].join("\n");
@@ -7821,6 +7865,8 @@ THREE.RGBELoader = RGBELoader;
         soundDeep: { value: new (T.Color)(0x164a44) },
         soundShallow: { value: new (T.Color)(0x2e8a6c) },
         skyCol: { value: new (T.Color)(0xe6eef6) },
+        skyZen: { value: new (T.Color)(0.42, 0.66, 0.92) },
+        skyNight: { value: 0 },
         sunDir: { value: new (T.Vector3)(0.3, 0.8, 0.4) },
         waveAmp: { value: kind === "sound" ? 0.5 : 1.25 },
         waveCam: { value: new (T.Vector3)(0, 0, 0) },
@@ -26972,20 +27018,29 @@ window.addEventListener("load", () => {
       }
     }
 
-    /* Click-to-look prompt (after Esc, or before the first capture). */
-    if (S.mode === "walk" && !S.pointerLocked && !G.showTouch && !S.menu && !S.showHint && !G._shotFrozen) {
-      ctx.fillStyle = "rgba(0,0,0,0.28)";
-      const pw = 340, ph = 78, px = W / 2 - pw / 2, py = H * 0.18;
-      ctx.fillRect(px, py, pw, ph);
-      ctx.strokeStyle = "rgba(230,220,180,0.45)";
-      ctx.strokeRect(px, py, pw, ph);
+    /* Click-to-look prompt (after Esc, or before the first capture).
+       pass2: a small pill low on screen that fades out after a few seconds,
+       instead of a big box over the middle of the view; never in review frames. */
+    const lookWant = S.mode === "walk" && !S.pointerLocked && !G.showTouch && !S.menu && !S.showHint && !G._shotFrozen && !G._hideHud;
+    const nowMs = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    if (!lookWant) S._lookChipAt = 0;
+    else if (!S._lookChipAt || S.lockFailedT > 0) S._lookChipAt = nowMs;
+    const lookAge = lookWant ? (nowMs - S._lookChipAt) / 1000 : 99;
+    const lookA = lookAge < 3.2 ? 1 : Math.max(0, 1 - (lookAge - 3.2) / 0.8);
+    if (lookWant && lookA > 0.01) {
+      const msg = S.lockFailedT > 0 ? "Click again to capture the mouse" : "Click to look around  \u00b7  Esc for menu";
+      ctx.save();
+      ctx.globalAlpha = lookA;
+      ctx.font = "600 12px system-ui,sans-serif";
+      const tw = ctx.measureText(msg).width;
+      const pw = tw + 28, ph = 26, px = W / 2 - pw / 2, py = H - 64;
+      ctx.fillStyle = "rgba(10,10,12,0.42)";
+      if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 13); ctx.fill(); }
+      else ctx.fillRect(px, py, pw, ph);
       ctx.textAlign = "center";
-      ctx.fillStyle = "#f4f0e4";
-      ctx.font = "700 18px system-ui,sans-serif";
-      ctx.fillText(S.lockFailedT > 0 ? "Click again to capture the mouse" : "Click to look around", W / 2, py + 34);
-      ctx.font = "12px system-ui,sans-serif";
-      ctx.fillStyle = "rgba(244,240,228,0.7)";
-      ctx.fillText("Esc releases the mouse and opens the menu", W / 2, py + 58);
+      ctx.fillStyle = "rgba(244,240,228,0.88)";
+      ctx.fillText(msg, W / 2, py + 17);
+      ctx.restore();
     }
 
     /* First-load controls hint. */
@@ -33021,24 +33076,32 @@ window.addEventListener("load", () => {
       const wg = meshFrom(washPos, washUv, washIdx);
       if (wg) {
         const washMat = new T.ShaderMaterial({
-          uniforms: { time: { value: 0 } },
+          uniforms: { time: { value: 0 }, dimK: { value: 1 } },
+          /* summer33: the swash was a hard opaque white ribbon. Now a soft lacy
+             sheet that fades on both edges and slides up and back with the waves. */
           vertexShader: [
-            "uniform float time; varying float vV; varying float vFoam;",
+            "uniform float time; varying float vV; varying float vW; varying vec2 vXZ;",
             "void main(){",
             "  vV = uv.y;",
             "  vec3 p = position;",
-            "  float w = sin(time * 1.8 + position.x * 0.12 + position.z * 0.1);",
-            "  p.y += w * 0.12 * uv.y;",
-            "  p.xz += normalize(vec2(position.x, position.z)) * w * 0.25 * (1.0 - uv.y);",
-            "  vFoam = 0.55 + 0.45 * w;",
+            "  float w = sin(time * 0.9 + position.x * 0.05 + position.z * 0.04);",
+            "  p.y += w * 0.06 * uv.y;",
+            "  vW = w;",
+            "  vXZ = position.xz;",
             "  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);",
             "}"
           ].join("\n"),
           fragmentShader: [
-            "varying float vV; varying float vFoam;",
+            "uniform float time; uniform float dimK; varying float vV; varying float vW; varying vec2 vXZ;",
+            "float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }",
+            "float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);",
+            "  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }",
             "void main(){",
-            "  vec3 col = mix(vec3(0.92, 0.95, 0.97), vec3(1.0), vFoam);",
-            "  float a = 0.5 + 0.5 * vFoam * (1.0 - vV);",
+            "  float n = vn(vXZ * 0.45 + vec2(time * 0.12, -time * 0.08)) * 0.6 + vn(vXZ * 1.7 - vec2(time * 0.3, time * 0.2)) * 0.4;",
+            "  float edge = 0.18 + 0.22 * (0.5 + 0.5 * vW);",
+            "  float band = smoothstep(0.0, 0.12, vV) * (1.0 - smoothstep(edge, edge + 0.5, vV));",
+            "  float a = band * smoothstep(0.25, 0.75, n) * 0.75;",
+            "  vec3 col = vec3(0.93, 0.96, 0.98) * dimK;",
             "  gl_FragColor = vec4(col, a);",
             "}"
           ].join("\n"),
@@ -38104,7 +38167,7 @@ window.addEventListener("load", () => {
     }
     G.summerPost = {
       toneMode: 1, exposure: L.exposure, threshold: L.threshold, bloom: L.bloom,
-      vignette: lerp(0.38, 0.26, L.day), saturation: lerp(0.92, 1.14, L.day), contrast: 0.16,
+      vignette: lerp(0.38, 0.30, L.day), saturation: lerp(0.92, 1.18, L.day), contrast: lerp(0.18, 0.21, L.day),
       tint: L.twi > 0.05 ? [1.0 + 0.04 * L.twi, 1.0, 1.0 - 0.05 * L.twi] : null
     };
     tickNightDressing(L);
@@ -38750,6 +38813,207 @@ window.addEventListener("load", () => {
     solid(-29.5, -27.7, -6.95, -5.85, 0, 1.2, "tt-bin");
     lampSpot(-22, -15.5, 9);
     lampSpot(-22, -8.0, 7);
+    dressDinerInterior();
+  }
+
+  /* summer33: the diner read as an empty white box. Warm walls and wainscot,
+     wall and centre booths, a jukebox, pendant lamps with warm light, a pie
+     case, condiments, napkins, a register, coffee station, range hood, specials
+     boards and posters. All original; no brands. Aisle from the door to the
+     counter (local x -24..-20) stays clear. */
+  function dressDinerInterior() {
+    const m = mats();
+    const T = THREE();
+    const low = G.quality === "low";
+    const x0 = -30, x1 = -14, z0 = -22.5, z1 = -9, h = 3.8;
+    function std(o) { return new T.MeshStandardMaterial(o); }
+    const D = M.diner || (M.diner = {
+      wall: std({ color: 0xf2e6cc, roughness: 0.85, metalness: 0 }),
+      mint: std({ color: 0x86cbb8, roughness: 0.55, metalness: 0 }),
+      vinyl: std({ color: 0xb8202e, roughness: 0.38, metalness: 0.05 }),
+      vinylW: std({ color: 0xf4eee2, roughness: 0.45 }),
+      formica: std({ color: 0xf0e8d8, roughness: 0.3, metalness: 0.05 }),
+      warmPanel: std({ color: 0xfff3dc, emissive: 0xffd8a0, emissiveIntensity: 1.1, roughness: 0.5 }),
+      shade: std({ color: 0xc8283a, roughness: 0.35, metalness: 0.3, side: T.DoubleSide }),
+      bulb: std({ color: 0xfff0d0, emissive: 0xffc070, emissiveIntensity: 2.2, roughness: 0.4 }),
+      ketchup: std({ color: 0xc81e1e, roughness: 0.3 }),
+      mustard: std({ color: 0xf0c020, roughness: 0.3 }),
+      coffee: std({ color: 0x2a1a10, roughness: 0.2, metalness: 0.1 }),
+      pieTop: std({ color: 0xe0a050, roughness: 0.7 }),
+      pieCut: std({ color: 0xf0c060, roughness: 0.7 }),
+      plate: std({ color: 0xfaf8f2, roughness: 0.25 }),
+      mug: std({ color: 0xf4f0e8, roughness: 0.35 }),
+      domeGlass: new T.MeshPhysicalMaterial({ color: 0xe8f4ff, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.25 }),
+      jukeBody: std({ color: 0x7a1a28, roughness: 0.3, metalness: 0.3 }),
+      jukeGlow: std({ color: 0xffb040, emissive: 0xff9a30, emissiveIntensity: 1.8, roughness: 0.4 }),
+      jukeBlue: std({ color: 0x60d0ff, emissive: 0x40b8ff, emissiveIntensity: 1.4, roughness: 0.4 })
+    });
+    /* Warm the shell: cream walls, mint wainscot, warm ceiling strips. */
+    W.g.traverse(function (o) {
+      if (!o.isMesh || o.material !== m.dinerWall) return;
+      const p = toWorld(0, 0); void p;
+      const lp = o.position;
+      if (lp.x >= x0 - 0.5 && lp.x <= x1 + 0.5 && lp.z >= z0 - 0.5 && lp.z <= z1 + 0.5) o.material = D.wall;
+    });
+    W.g.traverse(function (o) {
+      if (!o.isMesh || o.material !== m.panel) return;
+      const lp = o.position;
+      if (lp.x >= x0 && lp.x <= x1 && lp.z >= z0 && lp.z <= z1 && lp.y > h - 0.3) o.material = D.warmPanel;
+    });
+    add(box(x1 - x0 - 0.4, 1.1, 0.03, D.mint, (x0 + x1) / 2, 0.6, z0 + 0.17));
+    add(box(0.03, 1.1, z1 - z0 - 0.6, D.mint, x0 + 0.17, 0.6, (z0 + z1) / 2));
+    add(box(0.03, 1.1, z1 - z0 - 0.6, D.mint, x1 - 0.17, 0.6, (z0 + z1) / 2));
+    if (m.dinerFloor) { m.dinerFloor.roughness = 0.38; m.dinerFloor.envMapIntensity = 0.35; m.dinerFloor.color.setHex(0xe8e0d0); }
+    /* Warm cream ceiling with a soft glow instead of flat grey. */
+    m.ceil.color.setHex(0xf4e6c8); m.ceil.emissive.setHex(0xffd9a0); m.ceil.emissiveIntensity = 0.38;
+    /* Ceiling beams between the light strips. */
+    for (let i = 0; i < 5; i++) add(box(x1 - x0 - 0.5, 0.14, 0.18, D.mint, (x0 + x1) / 2, h - 0.1, z0 + 1.2 + i * 2.9));
+
+    /* Booth: table across, two facing bench seats. axis "x" = seats face along z. */
+    function booth(cx, cz, len, along) {
+      const tw = along === "x" ? len : 0.8, td = along === "x" ? 0.8 : len;
+      add(box(tw, 0.05, td, D.formica, cx, 0.76, cz));
+      add(box(tw + 0.04, 0.03, td + 0.04, m.chrome, cx, 0.735, cz));
+      add(cyl(0.05, 0.05, 0.72, 8, m.chrome, cx, 0.37, cz));
+      add(cyl(0.22, 0.26, 0.03, 12, m.chrome, cx, 0.02, cz));
+      [-1, 1].forEach(function (sd) {
+        const ox = along === "x" ? 0 : sd * 0.85, oz = along === "x" ? sd * 0.85 : 0;
+        const bx = along === "x" ? 0 : sd * 1.22, bz = along === "x" ? sd * 1.22 : 0;
+        const sw = along === "x" ? len : 0.5, sdp = along === "x" ? 0.5 : len;
+        add(box(sw, 0.16, sdp, D.vinyl, cx + ox, 0.46, cz + oz));
+        add(box(sw, 0.38, sdp, D.vinylW, cx + ox, 0.19, cz + oz));
+        const backW = along === "x" ? len : 0.16, backD = along === "x" ? 0.16 : len;
+        add(box(backW, 0.62, backD, D.vinyl, cx + bx, 0.85, cz + bz));
+        add(box(backW + 0.02, 0.05, backD + 0.02, m.chrome, cx + bx, 1.18, cz + bz));
+      });
+      /* Table setting: napkins, condiments, a mug. */
+      add(box(0.12, 0.13, 0.08, m.chrome, cx, 0.85, cz));
+      add(cyl(0.025, 0.03, 0.17, 8, D.ketchup, cx + 0.12, 0.87, cz + 0.02));
+      add(cyl(0.025, 0.03, 0.17, 8, D.mustard, cx + 0.19, 0.87, cz - 0.02));
+      add(cyl(0.045, 0.04, 0.09, 10, D.mug, cx - 0.28, 0.83, cz + 0.18));
+      add(cyl(0.11, 0.11, 0.012, 14, D.plate, cx + 0.3, 0.79, cz - 0.15));
+      const hw = along === "x" ? len / 2 : 1.4, hd = along === "x" ? 1.4 : len / 2;
+      solid(cx - hw, cx + hw, cz - hd, cz + hd, 0, 1.2, "tt-booth");
+    }
+    booth(-29.0, -14.3, 1.6, "x");   /* west wall: table runs out from the wall */
+    booth(-15.0, -15.6, 1.5, "x");   /* east wall, below the rush rail */
+    /* Centre two-tops with chrome chairs. */
+    [[-26.2, -14.2], [-17.9, -13.6]].forEach(function (t) {
+      add(cyl(0.42, 0.42, 0.04, 18, D.formica, t[0], 0.76, t[1]));
+      add(cyl(0.44, 0.44, 0.03, 18, m.chrome, t[0], 0.735, t[1]));
+      add(cyl(0.05, 0.05, 0.72, 8, m.chrome, t[0], 0.37, t[1]));
+      add(cyl(0.2, 0.24, 0.03, 12, m.chrome, t[0], 0.02, t[1]));
+      add(box(0.1, 0.12, 0.07, m.chrome, t[0], 0.84, t[1]));
+      [-1, 1].forEach(function (sd) {
+        const cx = t[0] + sd * 0.72;
+        add(box(0.42, 0.07, 0.42, D.vinyl, cx, 0.47, t[1]));
+        add(box(0.06, 0.5, 0.4, D.vinyl, cx + sd * 0.2, 0.78, t[1]));
+        add(cyl(0.025, 0.025, 0.45, 6, m.chrome, cx, 0.22, t[1]));
+      });
+      solid(t[0] - 1.0, t[0] + 1.0, t[1] - 0.45, t[1] + 0.45, 0, 1.0, "tt-table");
+    });
+    /* Jukebox in the front-west corner (generic, no maker marks). */
+    const jx = -29.35, jz = -9.95;
+    add(box(0.9, 1.35, 0.6, D.jukeBody, jx, 0.68, jz, 0, Math.PI / 2, 0));
+    add(cyl(0.45, 0.45, 0.6, 16, D.jukeBody, jx, 1.36, jz, 0, 0, Math.PI / 2));
+    add(box(0.05, 0.7, 0.62, D.jukeGlow, jx + 0.31, 0.95, jz));
+    add(box(0.05, 0.08, 0.7, D.jukeBlue, jx + 0.31, 0.5, jz));
+    add(box(0.05, 0.08, 0.7, D.jukeBlue, jx + 0.31, 1.38, jz));
+    solid(jx - 0.32, jx + 0.32, jz - 0.48, jz + 0.48, 0, 1.8, "tt-juke");
+
+    /* Counter dressing. */
+    const cz = -18.6;
+    const cy = 1.14;
+    /* Pie case at the east end. */
+    add(cyl(0.26, 0.26, 0.03, 18, m.chrome, -16.7, cy + 0.02, cz));
+    add(cyl(0.2, 0.22, 0.06, 18, D.pieTop, -16.7, cy + 0.07, cz));
+    add(cyl(0.04, 0.04, 0.12, 6, m.chrome, -16.7, cy + 0.12, cz));
+    const dome = new T.Mesh(new T.SphereGeometry(0.27, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), D.domeGlass);
+    dome.position.set(-16.7, cy + 0.03, cz);
+    add(dome);
+    /* Register at the west end. */
+    add(box(0.42, 0.22, 0.36, m.black, -27.4, cy + 0.11, cz));
+    add(box(0.32, 0.18, 0.04, m.panel, -27.4, cy + 0.32, cz + 0.08, -0.4, 0, 0));
+    /* Napkins, condiments and sugar along the counter, clear of the food. */
+    [-26.0, -23.5, -20.5, -17.8].forEach(function (x) {
+      add(box(0.12, 0.14, 0.08, m.chrome, x, cy + 0.07, cz + 0.2));
+      add(cyl(0.025, 0.03, 0.17, 8, D.ketchup, x + 0.13, cy + 0.085, cz + 0.22));
+      add(cyl(0.025, 0.03, 0.17, 8, D.mustard, x + 0.2, cy + 0.085, cz + 0.2));
+      add(cyl(0.03, 0.035, 0.11, 8, D.domeGlass, x - 0.14, cy + 0.055, cz + 0.2));
+    });
+    /* Back line: range hood over the grill, coffee station, shelves of mugs and plates. */
+    add(box(2.0, 0.5, 0.9, m.steel, -25, 2.55, -21.75));
+    add(box(1.9, 0.06, 0.8, D.bulb, -25, 2.28, -21.75));
+    add(box(0.2, 1.0, 0.2, m.steel, -25, 3.3, -22.0));
+    add(box(0.6, 0.55, 0.42, m.black, -20.2, 1.28, -21.75));
+    [-20.38, -20.02].forEach(function (x) {
+      add(cyl(0.08, 0.07, 0.16, 12, D.domeGlass, x, 1.08, -21.55));
+      add(cyl(0.065, 0.06, 0.09, 12, D.coffee, x, 1.05, -21.55));
+    });
+    add(box(4.4, 0.04, 0.3, m.steel, -20.4, 1.95, z0 + 0.32));
+    add(box(4.4, 0.04, 0.3, m.steel, -20.4, 2.35, z0 + 0.32));
+    for (let i = 0; i < 9; i++) add(cyl(0.045, 0.04, 0.1, 10, D.mug, -22.3 + i * 0.45, 2.02, z0 + 0.32));
+    for (let i = 0; i < 7; i++) add(cyl(0.12, 0.12, 0.014, 14, D.plate, -22.1 + i * 0.6, 2.38, z0 + 0.32, Math.PI / 2 - 0.25, 0, 0));
+    /* Order tickets clipped on the pass rail. */
+    add(box(5.0, 0.03, 0.04, m.chrome, -22, 1.72, -20.95));
+    for (let i = 0; i < 6; i++) add(box(0.14, 0.2, 0.005, D.vinylW, -24.1 + i * 0.75, 1.6, -20.93));
+
+    /* Pendant lamps: over the counter and every table. */
+    function pendant(x, z, drop) {
+      const y = h - 0.05 - drop;
+      add(cyl(0.006, 0.006, drop, 4, m.black, x, h - 0.05 - drop / 2, z));
+      const sh = cyl(0.04, 0.24, 0.2, 14, D.shade, x, y, z);
+      sh.castShadow = false;
+      add(sh);
+      add(cyl(0.07, 0.07, 0.05, 10, D.bulb, x, y - 0.1, z));
+    }
+    [-26.5, -24, -20, -17.5].forEach(function (x) { pendant(x, cz + 0.15, 1.05); });
+    pendant(-29.0, -14.3, 1.5); pendant(-15.0, -15.6, 1.5);
+    pendant(-26.2, -14.2, 1.45); pendant(-17.9, -13.6, 1.45);
+    pendant(-27.5, -10.6, 1.45); pendant(-16.5, -10.6, 1.45);
+    /* Warm light. Two point lights on the high tier; the low tier relies on the
+       emissive lamps and the brighter warm ceiling strips. */
+    if (!low) {
+      [[-22, 2.6, -17.4, 1.3], [-22, 2.7, -12.2, 1.0]].forEach(function (L) {
+        const pl = new T.PointLight(0xffc888, L[3] * 0.7, 11, 1.8);
+        pl.position.set(L[0], L[1], L[2]);
+        pl.castShadow = false;
+        add(pl);
+      });
+    }
+
+    /* Specials and shakes boards on the side walls, retro posters by the booths. */
+    const specials = signMat(neonTex("diner-specials", ["TODAY", "Crumb Hash & Eggs", "Peach Pie by the Slice", "Bottomless Coffee"], {
+      w: 512, h: 384, sizes: [64, 36, 36, 36], color: "#ff7a3a", colors: ["#ff7a3a", "#fff0e0", "#fff0e0", "#fff0e0"], font: "system-ui, sans-serif"
+    }), 0.9);
+    add(plane(2.0, 1.5, specials, x0 + 0.18, 2.55, -20.2, Math.PI / 2));
+    const shakes = signMat(neonTex("diner-shakes", ["SHAKES", "Butter Pecan", "Strawberry Swirl", "Choc Crunch"], {
+      w: 512, h: 384, sizes: [64, 36, 36, 36], color: "#5ad0ff", colors: ["#5ad0ff", "#fff0e0", "#fff0e0", "#fff0e0"], font: "system-ui, sans-serif"
+    }), 0.9);
+    add(plane(2.0, 1.5, shakes, x1 - 0.18, 2.55, -20.2, -Math.PI / 2));
+    function poster(key, title, sub, bg, fg) {
+      return canvasTex("tt-poster:" + key, 256, 340, function (ctx, w, hh) {
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, w, hh);
+        ctx.strokeStyle = fg; ctx.lineWidth = 10; ctx.strokeRect(12, 12, w - 24, hh - 24);
+        /* A friendly toaster with a slice popping. */
+        ctx.fillStyle = fg;
+        ctx.fillRect(68, 150, 120, 84);
+        ctx.fillStyle = bg; ctx.fillRect(90, 150, 26, 10); ctx.fillRect(140, 150, 26, 10);
+        ctx.fillStyle = "#e8b060"; ctx.fillRect(92, 104, 22, 50); ctx.fillRect(142, 92, 22, 62);
+        ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(108, 192, 6, 0, 7); ctx.arc(148, 192, 6, 0, 7); ctx.fill();
+        ctx.fillStyle = fg; ctx.textAlign = "center";
+        ctx.font = "800 34px system-ui, sans-serif"; ctx.fillText(title, w / 2, 70);
+        ctx.font = "600 20px system-ui, sans-serif"; ctx.fillText(sub, w / 2, 286);
+      });
+    }
+    function posterMat(tex) { return new T.MeshStandardMaterial({ map: tex, roughness: 0.7 }); }
+    const frame = std({ color: 0x2a2420, roughness: 0.6 });
+    [[x0 + 0.18, -12.2, Math.PI / 2, poster("p1", "FRESH TOAST", "open all night", "#1d3a5a", "#ffd400")],
+     [x0 + 0.18, -16.4, Math.PI / 2, poster("p2", "BUTTER UP", "jam · honey · crumbs", "#7a1a28", "#ffe8c8")],
+     [x1 - 0.18, -11.6, -Math.PI / 2, poster("p3", "TOASTY", "since breakfast", "#1e4a3a", "#f4e6c8")]].forEach(function (P) {
+      add(box(0.04, 1.18, 0.9, frame, P[0] + (P[2] > 0 ? -0.01 : 0.01), 2.1, P[1]));
+      add(plane(0.8, 1.06, posterMat(P[3]), P[0] + (P[2] > 0 ? 0.02 : -0.02), 2.1, P[1], P[2]));
+    });
   }
 
   function cabinetScreenTex() {
@@ -39074,6 +39338,28 @@ window.addEventListener("load", () => {
     lampSpot(22, 11, 8);
   }
 
+  /* summer33: lit billboard just inside the arch for Coty's GLITCHED SKULLZ #014
+     (his own NFT, shown with credit). Faces the arch so it reads on the way in. */
+  function buildSkullzBillboard() {
+    const m = mats();
+    const bx = -14, bz = 13;   /* west plaza, clear of the vet hall and the plaza review camera */
+    [-2.0, 2.0].forEach(function (dx) { add(cyl(0.12, 0.14, 3.2, 8, m.black, bx + dx, 1.6, bz)); });
+    solid(bx - 2.2, bx - 1.8, bz - 0.2, bz + 0.2, 0, 3.2, "tt-bb");
+    solid(bx + 1.8, bx + 2.2, bz - 0.2, bz + 0.2, 0, 3.2, "tt-bb");
+    add(box(4.6, 4.2, 0.22, m.black, bx, 4.2, bz));
+    add(box(4.7, 0.1, 0.26, m.neonY, bx, 6.35, bz));
+    add(box(4.7, 0.1, 0.26, m.neonY, bx, 2.05, bz));
+    add(plane(3.8, 3.8, artMat("assets/town/skullz-014.jpg", 0.7), bx, 4.35, bz + 0.12));
+    add(plane(3.8, 3.8, artMat("assets/town/skullz-014.jpg", 0.7), bx, 4.35, bz - 0.12, Math.PI));
+    const cap = signMat(neonTex("skullz014", ["GLITCHED SKULLZ #014", "by Coty Lake  ·  from the GLITCHED SKULLZ collection"], { w: 1024, h: 256, sizes: [78, 36], frame: false, font: "system-ui, sans-serif" }), 0.9);
+    add(plane(4.2, 1.05, cap, bx, 1.35, bz + 0.13));
+    add(plane(4.2, 1.05, cap, bx, 1.35, bz - 0.13, Math.PI));
+    [-1.8, 1.8].forEach(function (dx) {
+      add(box(0.5, 0.12, 0.3, m.lampHead, bx + dx, 6.55, bz + 0.5));
+    });
+    lampSpot(bx, bz + 3, 8);
+  }
+
   function buildStatue() {
     const m = mats();
     /* A giant chrome toaster: the plaza's meeting spot. */
@@ -39154,6 +39440,7 @@ window.addEventListener("load", () => {
     buildPit();
     buildRadio();
     buildStatue();
+    buildSkullzBillboard();
     buildCrumbs();
     lampPost(-14, 13); lampPost(14, 13); lampPost(-14, -4); lampPost(14, -4); lampPost(-4.5, 17.5); lampPost(4.5, 17.5);
     root.add(g);
@@ -39791,4 +40078,230 @@ window.addEventListener("load", () => {
     };
   }
   installDebug();
+})(window.TK = window.TK || {});
+
+
+/* ==== 97-summer-sky.js ==== */
+/* summer33 sky: a procedural coastal sky dome on both tiers, replacing the
+   pale clear-sky HDRI as the visible background (the HDRI still lights the
+   scene). Blue zenith, soft white haze at the horizon, a sun disk and glow
+   that follow the real sun light, drifting cumulus, peach twilight and a
+   deep blue night. Colours are authored in display space and pre-inverted
+   through the composite's exposure + fitted ACES, so the sky lands on screen
+   as designed. Fog takes the horizon colour so far things melt into the haze.
+   Original code, no external assets. */
+(function (G) {
+  "use strict";
+  const THREE = function () { return window.THREE; };
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  /* Display sRGB -> value the composite turns back into that display colour. */
+  function srgbToLin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  function invAces(y) {
+    y = Math.min(Math.max(y, 0), 0.985);
+    const a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
+    return (-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a);
+  }
+  function sceneFromDisplay(rgb, exposure, out) {
+    const e = Math.max(exposure || 1, 0.05);
+    out.r = invAces(srgbToLin(rgb[0])) / e;
+    out.g = invAces(srgbToLin(rgb[1])) / e;
+    out.b = invAces(srgbToLin(rgb[2])) / e;
+    return out;
+  }
+  function mix3(a, b, t) { return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]; }
+
+  /* Display-space palette. */
+  const PAL = {
+    dayZen: [0.22, 0.47, 0.86], dayMid: [0.44, 0.66, 0.92], dayHor: [0.80, 0.88, 0.95],
+    twiZen: [0.20, 0.26, 0.52], twiMid: [0.62, 0.50, 0.66], twiHor: [1.00, 0.66, 0.42],
+    nightZen: [0.010, 0.016, 0.045], nightMid: [0.022, 0.034, 0.075], nightHor: [0.060, 0.075, 0.12],
+    cloudDay: [0.98, 0.98, 0.99], cloudDayShade: [0.66, 0.71, 0.80],
+    cloudTwi: [1.00, 0.74, 0.58], cloudTwiShade: [0.42, 0.34, 0.46],
+    cloudNight: [0.07, 0.08, 0.11], cloudNightShade: [0.03, 0.035, 0.05]
+  };
+
+  const SKY_VERT = [
+    "varying vec3 vDir;",
+    "void main(){",
+    "  vDir = position;",
+    "  vec4 mv = modelViewMatrix * vec4(position, 1.0);",
+    "  gl_Position = projectionMatrix * mv;",
+    "  gl_Position.z = gl_Position.w * 0.99999;",
+    "}"
+  ].join("\n");
+
+  function skyFrag(low) {
+    return [
+      "uniform vec3 zen, midC, hor, sunC, cLit, cShade;",
+      "uniform vec3 sunDir;",
+      "uniform float time, cover, sunDisk, glowAmt, cloudA, warmSide;",
+      "varying vec3 vDir;",
+      "float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }",
+      "float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);",
+      "  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }",
+      "float fbm(vec2 p){ float v = 0.0, a = 0.5;",
+      "  for (int i = 0; i < " + (low ? 4 : 5) + "; i++){ v += a * vn(p); p = p * 2.02 + vec2(17.3, 9.1); a *= 0.5; }",
+      "  return v; }",
+      "void main(){",
+      "  vec3 d = normalize(vDir);",
+      "  float h = d.y;",
+      "  vec3 sd = normalize(sunDir);",
+      "  float mu = dot(d, sd);",
+      "  float hp = max(h, 0.0);",
+      "  /* Gradient: haze band at the horizon, mid blue, deep zenith. */",
+      "  vec3 col = mix(hor, midC, smoothstep(0.0, 0.22, hp));",
+      "  col = mix(col, zen, smoothstep(0.12, 0.85, hp));",
+      "  /* Twilight warmth leans toward the sun's side of the sky. */",
+      "  float side = 0.5 + 0.5 * dot(normalize(vec2(d.x, d.z) + 1e-4), normalize(vec2(sd.x, sd.z) + 1e-4));",
+      "  col *= mix(vec3(1.0), mix(vec3(0.72, 0.72, 0.95), vec3(1.15, 1.0, 0.92), side), warmSide * (1.0 - smoothstep(0.0, 0.5, hp)));",
+      "  /* Below the horizon: hazy sea-level colour (mostly hidden by water/land). */",
+      "  if (h < 0.0) col = mix(hor, hor * 0.82, smoothstep(0.0, -0.25, h));",
+      "  /* Sun glow (Mie-ish) and disk. */",
+      "  float m = max(mu, 0.0);",
+      "  /* Near the sun the sky whitens toward the haze (no additive lavender), then a bright core and disk. */",
+      "  col = mix(col, hor * 1.08, pow(m, 5.0) * 0.55 * glowAmt);",
+      "  col += sunC * glowAmt * (pow(m, 64.0) * 0.22 + pow(m, 900.0) * 1.4);",
+      "  /* Clouds on a virtual layer, drifting onshore. */",
+      "  if (cloudA > 0.01 && h > 0.0) {",
+      "    vec2 p = d.xz / (h + 0.10) * 0.55 + vec2(time * 0.0035, time * 0.0012);",
+      "    vec2 q = vec2(fbm(p * 0.6 + 3.1), fbm(p * 0.6 + 7.7));",
+      "    float n = fbm(p + q * 0.9);",
+      "    float dens = smoothstep(cover, cover + 0.22, n);",
+      (low
+        ? "    float lit = 0.75 + 0.25 * smoothstep(cover + 0.25, cover, n);"
+        : "    float n2 = fbm(p + q * 0.9 + sd.xz * 0.10);\n    float lit = clamp(0.62 + (n - n2) * 2.6 + 0.25 * (1.0 - dens), 0.0, 1.0);"),
+      "    vec3 cc = mix(cShade, cLit, lit);",
+      "    cc += sunC * glowAmt * pow(m, 12.0) * 0.10 * (1.0 - dens);",
+      "    float fade = smoothstep(0.015, 0.16, h);",
+      "    col = mix(col, cc, dens * fade * cloudA);",
+      "  }",
+      "  gl_FragColor = vec4(col, 1.0);",
+      "}"
+    ].join("\n");
+  }
+
+  let skyMat = null, skyMesh = null;
+  function ensureSky() {
+    if (skyMesh) return skyMesh;
+    const T = THREE();
+    if (!T || !G.scene) return null;
+    const low = G.quality === "low";
+    skyMat = new T.ShaderMaterial({
+      uniforms: {
+        zen: { value: new T.Color() }, midC: { value: new T.Color() }, hor: { value: new T.Color() },
+        sunC: { value: new T.Color() }, cLit: { value: new T.Color() }, cShade: { value: new T.Color() },
+        sunDir: { value: new T.Vector3(0.3, 0.6, 0.4) },
+        time: { value: 0 }, cover: { value: 0.56 }, sunDisk: { value: 1 }, glowAmt: { value: 1 },
+        cloudA: { value: 1 }, warmSide: { value: 0 }
+      },
+      vertexShader: SKY_VERT,
+      fragmentShader: skyFrag(low),
+      side: T.BackSide, depthWrite: false, depthTest: true, fog: false, toneMapped: false
+    });
+    skyMat.userData.keepBasic = true;
+    skyMat.userData.summerSky = true;
+    skyMesh = new T.Mesh(new T.SphereGeometry(800, low ? 24 : 40, low ? 16 : 24), skyMat);
+    skyMesh.name = "SummerSkyDome";
+    skyMesh.renderOrder = -1000;
+    skyMesh.frustumCulled = false;
+    skyMesh.userData.noOutline = true;
+    skyMesh.userData.summerSky = true;
+    skyMesh.raycast = function () {};
+    (G._skyRoot || G.scene).add(skyMesh);
+    G._summerSky = skyMesh;
+    return skyMesh;
+  }
+
+  const tmp = { r: 0, g: 0, b: 0 };
+  function setU(u, rgb, exp) { sceneFromDisplay(rgb, exp, tmp); u.value.setRGB(tmp.r, tmp.g, tmp.b); }
+
+  /* Public: horizon colour in scene space (water + fog read it). */
+  G.summerSkyNow = null;
+
+  function tickSky(L) {
+    if (!G.isReal || !G.isReal() || !L) return;
+    const sky = ensureSky();
+    if (!sky) return;
+    const T = THREE();
+    const u = skyMat.uniforms;
+    const exp = (G.summerPost && G.summerPost.exposure) || L.exposure || 1;
+    const day = L.day, twi = L.twi, night = L.night;
+    /* Blend palettes: night -> twilight -> day. */
+    let zen = mix3(PAL.nightZen, PAL.dayZen, day);
+    let mid = mix3(PAL.nightMid, PAL.dayMid, day);
+    let hor = mix3(PAL.nightHor, PAL.dayHor, day);
+    const tw = clamp01(twi * 1.15);
+    zen = mix3(zen, PAL.twiZen, tw * 0.55);
+    mid = mix3(mid, PAL.twiMid, tw * 0.75);
+    hor = mix3(hor, PAL.twiHor, tw * 0.85);
+    setU(u.zen, zen, exp); setU(u.midC, mid, exp); setU(u.hor, hor, exp);
+    /* Clouds. */
+    let cl = mix3(PAL.cloudNight, PAL.cloudDay, day), cs = mix3(PAL.cloudNightShade, PAL.cloudDayShade, day);
+    cl = mix3(cl, PAL.cloudTwi, tw * 0.8); cs = mix3(cs, PAL.cloudTwiShade, tw * 0.7);
+    setU(u.cLit, cl, exp); setU(u.cShade, cs, exp);
+    u.cloudA.value = lerp(0.35, 1.0, clamp01(day + tw));
+    u.warmSide.value = tw;
+    /* Sun: match the shadow-casting light. At night the "sun" is the moon side: no disk. */
+    if (G._sun) {
+      const p = G._sun.position, t = G._sun.target ? G._sun.target.position : { x: 0, y: 0, z: 0 };
+      u.sunDir.value.set(p.x - t.x, p.y - t.y, p.z - t.z).normalize();
+      if (L.e != null && L.e < 0.25 && night < 0.5) {
+        /* Low sun: draw it near the horizon even though the shadow light is clamped higher. */
+        const e = Math.max(-0.05, L.e * 0.9);
+        const hx = u.sunDir.value.x, hz = u.sunDir.value.z, hl = Math.hypot(hx, hz) || 1;
+        u.sunDir.value.set(hx / hl * Math.cos(e), Math.sin(e), hz / hl * Math.cos(e));
+      }
+    }
+    const sunRGB = mix3([1.0, 0.95, 0.84], [1.0, 0.62, 0.32], clamp01(L.gold || 0));
+    const sunGain = (1 - night) * (0.55 + 0.45 * day);
+    sceneFromDisplay(sunRGB, exp, tmp);
+    u.sunC.value.setRGB(tmp.r * 4 * sunGain, tmp.g * 4 * sunGain, tmp.b * 4 * sunGain);
+    u.glowAmt.value = sunGain;
+    u.time.value = (G._summerSkyClock = (G._summerSkyClock || 0) + 1 / 60);
+    /* Make the dome the visible sky; the HDRI keeps lighting the scene. */
+    if (G.scene.background) G.scene.background = null;
+    sky.visible = true;
+    if (G._skyMesh) G._skyMesh.visible = false;
+    if (G._comicClouds) G._comicClouds.visible = false;
+    if (G._skyRoot) G._skyRoot.visible = true;
+    if (sky.parent === G.scene) {
+      const cam = G.walkCam && G.walkCam.isCamera ? G.walkCam : (G.camera || null);
+      if (cam && cam.position) sky.position.copy(cam.position);
+    }
+    /* Fog and water share the horizon haze. */
+    const horS = u.hor.value;
+    if (G.scene.fog && G.scene.fog.color) {
+      G.scene.fog.color.copy(horS);
+      if (G.renderer && G.renderer.setClearColor) G.renderer.setClearColor(horS, 1);
+    }
+    G.summerSkyNow = { hor: horS, zen: u.zen.value, mid: u.midC.value, sunDir: u.sunDir.value, day: day, night: night, twi: twi };
+    if (G._waterMats) {
+      for (let i = 0; i < G._waterMats.length; i++) {
+        const wu = G._waterMats[i].uniforms;
+        if (!wu) continue;
+        if (wu.skyCol) wu.skyCol.value.copy(horS);
+        if (wu.skyZen) wu.skyZen.value.copy(u.midC.value);
+        if (wu.skyNight) wu.skyNight.value = night;
+      }
+    }
+    if (G._washMats) {
+      for (let i = 0; i < G._washMats.length; i++) {
+        const wu = G._washMats[i].uniforms;
+        if (wu && wu.dimK) wu.dimK.value = lerp(0.10, 1.0, clamp01(day + tw * 0.6));
+      }
+    }
+  }
+  G.tickSummerSky = tickSky;
+
+  /* Keep the dome glued to whichever camera renders (render loop moves the old sky root). */
+  const prevApply = G.summerApplyLightModel;
+  if (prevApply) {
+    G.summerApplyLightModel = function (px, pz, clockMin) {
+      const L = prevApply.apply(this, arguments);
+      try { tickSky(L); } catch (e) { if (!G._skyErr) { G._skyErr = 1; console.warn("summer sky", e); } }
+      return L;
+    };
+  }
 })(window.TK = window.TK || {});
