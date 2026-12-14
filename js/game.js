@@ -25345,8 +25345,8 @@ window.addEventListener("load", () => {
         p.tight = Array.isArray(s.tight) ? s.tight : p.tight;
         p.x = s.x || 0; p.y = s.y || 0; p.z = s.z || 0; p.ry = s.ry || 0;
       });
-      if (data.player) {
-        S.player.x = data.player.x; S.player.y = data.player.y; S.player.z = data.player.z;
+      if (data.player && isFinite(data.player.x) && isFinite(data.player.z)) {
+        S.player.x = data.player.x; S.player.y = isFinite(data.player.y) ? data.player.y : 0; S.player.z = data.player.z;
         S.player.yaw = data.player.yaw || 0; S.player.pitch = data.player.pitch || 0;
       }
       const readyOld = oldSaveWasProjectReady(data);
@@ -30876,9 +30876,28 @@ window.addEventListener("load", () => {
       return { x: x + lx * cy + lz * sy, z: z - lx * sy + lz * cy };
     }
     function addColLocal(minx, maxx, miny, maxy, minz, maxz, tag) {
-      const c = [world(minx, minz), world(minx, maxz), world(maxx, minz), world(maxx, maxz)];
-      const xs = c.map(function (p) { return p.x; }), zs = c.map(function (p) { return p.z; });
-      addCol(cols, Math.min.apply(null, xs), Math.max.apply(null, xs), miny, maxy, Math.min.apply(null, zs), Math.max.apply(null, zs), tag);
+      /* Colliders are world AABBs. A shop turned off-axis would otherwise get
+         one fat box per wall that fills the whole interior, so tile the local
+         box with small cells (each shrunk a little) when yaw is not square. */
+      const q = Math.abs(Math.sin(2 * yaw));
+      const sx = maxx - minx, sz = maxz - minz;
+      const cell = Math.max(0.3, Math.min(0.5, Math.min(sx, sz)));
+      const cw = Math.min(cell, sx), cd = Math.min(cell, sz);
+      const nx = (q < 0.02 || sx <= cw + 1e-6) ? 1 : Math.ceil((sx - cw) / (cw * 0.8)) + 1;
+      const nz = (q < 0.02 || sz <= cd + 1e-6) ? 1 : Math.ceil((sz - cd) / (cd * 0.8)) + 1;
+      const tiled = q >= 0.02;
+      const sh = tiled ? 0.15 * Math.min(cw, cd) : 0;
+      for (let i = 0; i < nx; i++) {
+        const a0 = !tiled ? minx : (nx > 1 ? minx + i * (sx - cw) / (nx - 1) : (minx + maxx) / 2 - cw / 2);
+        const a1 = !tiled ? maxx : a0 + cw;
+        for (let j = 0; j < nz; j++) {
+          const b0 = !tiled ? minz : (nz > 1 ? minz + j * (sz - cd) / (nz - 1) : (minz + maxz) / 2 - cd / 2);
+          const b1 = !tiled ? maxz : b0 + cd;
+          const c = [world(a0 + sh, b0 + sh), world(a0 + sh, b1 - sh), world(a1 - sh, b0 + sh), world(a1 - sh, b1 - sh)];
+          const xs = c.map(function (p) { return p.x; }), zs = c.map(function (p) { return p.z; });
+          addCol(cols, Math.min.apply(null, xs), Math.max.apply(null, xs), miny, maxy, Math.min.apply(null, zs), Math.max.apply(null, zs), tag);
+        }
+      }
     }
     g.position.set(x, 0, z);
     g.rotation.y = yaw;
@@ -31037,9 +31056,28 @@ window.addEventListener("load", () => {
       return { x: x + lx * cy + lz * sy, z: z - lx * sy + lz * cy };
     }
     function addColLocal(minx, maxx, miny, maxy, minz, maxz, tag) {
-      const c = [world(minx, minz), world(minx, maxz), world(maxx, minz), world(maxx, maxz)];
-      const xs = c.map(function (p) { return p.x; }), zs = c.map(function (p) { return p.z; });
-      addCol(cols, Math.min.apply(null, xs), Math.max.apply(null, xs), miny, maxy, Math.min.apply(null, zs), Math.max.apply(null, zs), tag);
+      /* Colliders are world AABBs. A shop turned off-axis would otherwise get
+         one fat box per wall that fills the whole interior, so tile the local
+         box with small cells (each shrunk a little) when yaw is not square. */
+      const q = Math.abs(Math.sin(2 * yaw));
+      const sx = maxx - minx, sz = maxz - minz;
+      const cell = Math.max(0.3, Math.min(0.5, Math.min(sx, sz)));
+      const cw = Math.min(cell, sx), cd = Math.min(cell, sz);
+      const nx = (q < 0.02 || sx <= cw + 1e-6) ? 1 : Math.ceil((sx - cw) / (cw * 0.8)) + 1;
+      const nz = (q < 0.02 || sz <= cd + 1e-6) ? 1 : Math.ceil((sz - cd) / (cd * 0.8)) + 1;
+      const tiled = q >= 0.02;
+      const sh = tiled ? 0.15 * Math.min(cw, cd) : 0;
+      for (let i = 0; i < nx; i++) {
+        const a0 = !tiled ? minx : (nx > 1 ? minx + i * (sx - cw) / (nx - 1) : (minx + maxx) / 2 - cw / 2);
+        const a1 = !tiled ? maxx : a0 + cw;
+        for (let j = 0; j < nz; j++) {
+          const b0 = !tiled ? minz : (nz > 1 ? minz + j * (sz - cd) / (nz - 1) : (minz + maxz) / 2 - cd / 2);
+          const b1 = !tiled ? maxz : b0 + cd;
+          const c = [world(a0 + sh, b0 + sh), world(a0 + sh, b1 - sh), world(a1 - sh, b0 + sh), world(a1 - sh, b1 - sh)];
+          const xs = c.map(function (p) { return p.x; }), zs = c.map(function (p) { return p.z; });
+          addCol(cols, Math.min.apply(null, xs), Math.max.apply(null, xs), miny, maxy, Math.min.apply(null, zs), Math.max.apply(null, zs), tag);
+        }
+      }
     }
     g.position.set(x, 0, z);
     g.rotation.y = yaw;
