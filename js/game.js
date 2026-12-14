@@ -30304,18 +30304,19 @@ window.addEventListener("load", () => {
 
   function tileTex() {
     return canvasTex("crumb-tile", 256, 256, function (ctx, w, h) {
-      ctx.fillStyle = "#2a2c2a";
+      /* Cream and coral checker: a canvas swatch, same cost as before. */
+      ctx.fillStyle = "#8a6a4a";
       ctx.fillRect(0, 0, w, h);
       const s = w / 4;
       for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
         const even = (x + y) % 2 === 0;
-        ctx.fillStyle = even ? "#323432" : "#3a3c38";
+        ctx.fillStyle = even ? "#f0dcb0" : "#e48a6a";
         ctx.fillRect(x * s + 1, y * s + 1, s - 2, s - 2);
-        ctx.strokeStyle = "rgba(18,18,16,0.85)";
+        ctx.strokeStyle = "rgba(110,76,48,0.55)";
         ctx.lineWidth = 3;
         ctx.strokeRect(x * s + 0.5, y * s + 0.5, s - 1, s - 1);
         /* faint scuff */
-        ctx.fillStyle = "rgba(255,255,255,0.03)";
+        ctx.fillStyle = "rgba(255,255,255,0.08)";
         ctx.fillRect(x * s + 8, y * s + 10, 18, 3);
       }
     }, 8, 7);
@@ -30640,7 +30641,7 @@ window.addEventListener("load", () => {
     const wall = new T.MeshStandardMaterial({ color: 0x8f8678, roughness: 0.88, metalness: 0 });
     const trim = new T.MeshStandardMaterial({ color: 0xd8d0c4, roughness: 0.65 });
     const roofM = new T.MeshStandardMaterial({ color: 0x3e5a40, roughness: 0.7, metalness: 0.1 });
-    const ceilM = new T.MeshStandardMaterial({ color: 0xb8b2a6, roughness: 0.9 });
+    const ceilM = new T.MeshStandardMaterial({ color: 0xf6ecd2, emissive: 0x6a5834, emissiveIntensity: 0.7, roughness: 0.9 });
     const floorM = new T.MeshStandardMaterial({ map: tileTex(), color: 0xffffff, roughness: 0.7, metalness: 0.05 });
     const g = new T.Group();
 
@@ -30698,6 +30699,26 @@ window.addEventListener("load", () => {
     sign.position.set(0, floorY + H - 0.18, iz1 + 0.14);
     g.add(sign);
 
+    /* Interior paint: thin cheerful skins just inside the grey shell, a teal
+       stripe and a coral rail. Plain boxes, no textures, no layout change. */
+    const paintM = new T.MeshStandardMaterial({ color: 0xf3d98c, roughness: 0.88, metalness: 0 });
+    const paintMint = new T.MeshStandardMaterial({ color: 0xa4d6bd, roughness: 0.88, metalness: 0 });
+    const stripeM = new T.MeshStandardMaterial({ color: 0x3a9a90, roughness: 0.7 });
+    const coralM = new T.MeshStandardMaterial({ color: 0xe0694c, roughness: 0.65 });
+    const pk = 0.012;
+    const pH = H - 0.1, pY = floorY + 0.05 + pH / 2;
+    g.add(box(W - 2 * t, pH, pk, paintM, 0, pY, iz0 + t + pk / 2));
+    g.add(box(pk, pH, D - 2 * t, paintMint, ix0 + t + pk / 2, pY, 0));
+    g.add(box(pk, pH, D - 2 * t, paintMint, ix1 - t - pk / 2, pY, 0));
+    if (gapL - ix0 - t > 0.2) g.add(box(gapL - ix0 - t, pH, pk, paintM, (ix0 + t + gapL) / 2, pY, iz1 - t - pk / 2));
+    if (ix1 - t - gapR > 0.2) g.add(box(ix1 - t - gapR, pH, pk, paintM, (gapR + ix1 - t) / 2, pY, iz1 - t - pk / 2));
+    [[W - 2 * t, 0, iz0 + t + pk, 0], [D - 2 * t, ix0 + t + pk, 0, 1], [D - 2 * t, ix1 - t - pk, 0, 1]].forEach(function (b) {
+      const long = b[0];
+      const horiz = b[3] === 0;
+      g.add(box(horiz ? long : 0.03, 0.2, horiz ? 0.03 : long, stripeM, b[1], floorY + 2.88, horiz ? b[2] : 0));
+      g.add(box(horiz ? long : 0.04, 0.05, horiz ? 0.04 : long, coralM, b[1], floorY + 2.7, horiz ? b[2] : 0));
+    });
+
     /* Fluorescent troffers — the room's actual lights, kept modest. */
     const fluoHous = new T.MeshStandardMaterial({ color: 0x5a5c5e, roughness: 0.5, metalness: 0.3 });
     const fluoPanel = new T.MeshStandardMaterial({
@@ -30717,8 +30738,8 @@ window.addEventListener("load", () => {
     g.add(checkL);
 
     /* ---- Gondola aisles (two runs, back-to-back shelves) ---- */
-    const steel = new T.MeshStandardMaterial({ color: 0x6a6e72, metalness: 0.45, roughness: 0.45 });
-    const shelveM = new T.MeshStandardMaterial({ color: 0x8a8680, roughness: 0.7 });
+    const steel = new T.MeshStandardMaterial({ color: 0x3a9a90, metalness: 0.08, roughness: 0.6 });
+    const shelveM = new T.MeshStandardMaterial({ color: 0xf2e6c6, roughness: 0.7 });
     const cans = STOCK.filter(function (s) { return s.kind === "can"; });
     const boxes = STOCK.filter(function (s) { return s.kind === "box"; });
     const bags = STOCK.filter(function (s) { return s.kind === "bag"; });
@@ -30727,6 +30748,10 @@ window.addEventListener("load", () => {
     function gondola(cx, z0, z1, fillL, fillR) {
       const len = z1 - z0, mid = (z0 + z1) / 2;
       g.add(box(0.08, 1.85, len, steel, cx, floorY + 0.95, mid));
+      /* colour-blocked end caps and a coral top rail */
+      g.add(box(0.74, 1.9, 0.05, coralM, cx, floorY + 0.95, z0 - 0.03));
+      g.add(box(0.74, 1.9, 0.05, coralM, cx, floorY + 0.95, z1 + 0.03));
+      g.add(box(0.74, 0.06, len + 0.1, coralM, cx, floorY + 1.9, mid));
       [0.25, 0.7, 1.15, 1.6].forEach(function (y) {
         g.add(box(0.7, 0.03, len, shelveM, cx, floorY + y, mid));
       });
