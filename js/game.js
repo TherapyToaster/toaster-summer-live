@@ -30641,7 +30641,10 @@ window.addEventListener("load", () => {
     const wall = new T.MeshStandardMaterial({ color: 0x8f8678, roughness: 0.88, metalness: 0 });
     const trim = new T.MeshStandardMaterial({ color: 0xd8d0c4, roughness: 0.65 });
     const roofM = new T.MeshStandardMaterial({ color: 0x3e5a40, roughness: 0.7, metalness: 0.1 });
-    const ceilM = new T.MeshStandardMaterial({ color: 0xf6ecd2, emissive: 0x6a5834, emissiveIntensity: 0.7, roughness: 0.9 });
+    /* Ceiling seen from below gets little light, so a small emissive tint barely
+       moved it. A strong warm emissive plus a peach base keeps it clearly warm. */
+    const ceilM = new T.MeshStandardMaterial({ color: 0xffd2ae, emissive: 0xffb27a, emissiveIntensity: 1.0, roughness: 0.9 });
+    const ceilTrimM = new T.MeshStandardMaterial({ color: 0xe0694c, emissive: 0xc04a30, emissiveIntensity: 0.6, roughness: 0.7 });
     const floorM = new T.MeshStandardMaterial({ map: tileTex(), color: 0xffffff, roughness: 0.7, metalness: 0.05 });
     const g = new T.Group();
 
@@ -30649,6 +30652,12 @@ window.addEventListener("load", () => {
     fl.receiveShadow = true;
     g.add(fl);
     g.add(box(W - 0.15, 0.06, D - 0.15, ceilM, 0, floorY + H - 0.04, 0));
+    /* Coral trim band where the ceiling meets the walls (thin, just below the ceiling). */
+    const cY = floorY + H - 0.1;
+    g.add(box(W - 2 * t, 0.07, 0.03, ceilTrimM, 0, cY, iz0 + t + 0.03));
+    g.add(box(W - 2 * t, 0.07, 0.03, ceilTrimM, 0, cY, iz1 - t - 0.03));
+    g.add(box(0.03, 0.07, D - 2 * t, ceilTrimM, ix0 + t + 0.03, cY, 0));
+    g.add(box(0.03, 0.07, D - 2 * t, ceilTrimM, ix1 - t - 0.03, cY, 0));
     g.add(box(W, H, t, wall, 0, floorY + H / 2, iz0 + t / 2));
     g.add(box(t, H, D, wall, ix0 + t / 2, floorY + H / 2, 0));
     g.add(box(t, H, D, wall, ix1 - t / 2, floorY + H / 2, 0));
